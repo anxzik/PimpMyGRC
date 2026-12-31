@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+"""
+Run GNU Radio Companion with a PimpMyGRC theme, without touching system files.
+
+    grc-themed [flowgraph.grc ...]     open with the saved theme
+    grc-themed --theme outrun [...]    choose a theme and remember it
+    grc-themed --list                  list themes
+
+The installed GRC package is copied to ~/.cache/grc-themed and the theme is
+applied to that copy. The copy is rebuilt when GRC, the theme or this tool changes.
+"""
+import argparse
+import contextlib
+import hashlib
+import io
+import os
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+REPO = Path(__file__).resolve().parent
+sys.path.insert(0, str(REPO))
+
+CACHE = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "grc-themed"
+CONFIG = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "grc-themed" / "theme"
+DEFAULT_THEME = "neon-hacker"
+
+
+def themes():
+    return sorted(p.name for p in (REPO / "themes").iterdir() if p.is_dir())
+
+
+def fingerprint(source, theme):
+    """Hash every file that affects the result, so any update forces a rebuild."""
+    digest = hashlib.sha256()
+    for root in (source, REPO / "themes" / theme, REPO / "shared", REPO / "pimpmygrc.py"):
+        files = [root] if root.is_file() else sorted(root.rglob("*"))
+        for path in files:
+            if path.is_file() and "__pycache__" not in path.parts:
+                digest.update(str(path).encode() + b"\0" + path.read_bytes())
+    return digest.hexdigest()
+
+
+def build(source, theme, target):
+    """Apply the theme to a private copy; put it in place only if it succeeds."""
+    import pimpmygrc
+
+    CACHE.mkdir(parents=True, exist_ok=True)
+    work = Path(tempfile.mkdtemp(prefix="build-", dir=CACHE))
+    try:
+        package = work / "gnuradio" / "grc"
+        shutil.copytree(source, package, ignore=shutil.ignore_patterns("__pycache__"))
+        pimpmygrc.BACKUP_DIR = work / "originals"
+        pimpmygrc.MANIFEST_FILE = work / "originals" / "manifest.json"
+        pimpmygrc.STATE_FILE = work / "theme"
+        report = io.StringIO()
+        with contextlib.redirect_stdout(report):
+            applied = pimpmygrc.apply_theme(theme, package, None)
+        if not applied:
+            raise RuntimeError(report.getvalue())
+        for path in package.rglob("*.py"):
+            compile(path.read_bytes(), str(path), "exec")
+        (work / "fingerprint").write_text(fingerprint(source, theme))
+        shutil.rmtree(target, ignore_errors=True)
+        work.rename(target)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description="GNU Radio Companion with a PimpMyGRC theme")
+    parser.add_argument("--theme", choices=themes(), metavar="NAME")
+    parser.add_argument("--list", action="store_true", help="list themes")
+    args, grc_args = parser.parse_known_args()
+    saved = CONFIG.read_text().strip() if CONFIG.is_file() else DEFAULT_THEME
+    theme = args.theme or (saved if saved in themes() else DEFAULT_THEME)
+    if args.list:
+        print("\n".join(("* " if name == theme else "  ") + name for name in themes()))
+        return
+    if args.theme:
+        CONFIG.parent.mkdir(parents=True, exist_ok=True)
+        CONFIG.write_text(theme + "\n")
+
+    import gnuradio
+    source = next(Path(p) / "grc" for p in gnuradio.__path__ if (Path(p) / "grc" / "main.py").is_file())
+    target = CACHE / theme
+    stamp = target / "fingerprint"
+    if not stamp.is_file() or stamp.read_text() != fingerprint(source, theme):
+        print(f"grc-themed: preparing '{theme}'", file=sys.stderr)
+        try:
+            build(source, theme, target)
+        except Exception as error:
+            sys.exit(f"grc-themed: cannot theme this GRC version; use gnuradio-companion instead.\n{error}")
+
+    gnuradio.__path__.insert(0, str(target / "gnuradio"))
+    sys.argv = ["gnuradio-companion"] + grc_args
+    from gnuradio.grc.main import main as run
+    sys.exit(run())
+
+
+if __name__ == "__main__":
+    main()
