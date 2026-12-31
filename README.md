@@ -57,6 +57,26 @@ All toggleable per-effect. Mix and match.
 ./pimpmygrc.py check                        # verify installed state
 ```
 
+### Without touching system files (this fork)
+
+`grc-themed` applies a theme to a private copy of GRC in `~/.cache/grc-themed` and runs that.
+It needs no `sudo`, and `gnuradio-companion` stays as installed. The copy is rebuilt when GRC
+is updated.
+
+```
+./grc-themed                          # last theme used, or neon-hacker
+./grc-themed --theme outrun my.grc    # choose a theme and remember it
+./grc-themed --list
+```
+
+### Changes from upstream
+
+- The CSS block is inserted inside `run_gtk()`. On GRC 3.10.12 it was inserted in the middle of a
+  `try` block, so GRC did not start.
+- `main.py` is not written if the result is not valid Python.
+- The `.backups` folder is no longer shipped. `restore` was installing those files, from another
+  machine, instead of the user's own.
+
 ## How it works
 
 Themes are plain Python files that replace GRC's canvas rendering modules (`colors.py`, `block.py`, `connection.py`, `port.py`). Originals are backed up on first run and can be restored at any time. Effects are stored in `~/.gnuradio/grc_effects.json` and injected via patched `DrawingArea.py` and `effects.py`.
